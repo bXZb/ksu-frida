@@ -15,13 +15,25 @@ class MyModule : public zygisk::ModuleBase {
         this->env = env;
     }
 
-    void postAppSpecialize(const AppSpecializeArgs *args) override {
+    void preAppSpecialize(AppSpecializeArgs *args) override {
         const char *raw_app_name = env->GetStringUTFChars(args->nice_name, nullptr);
+        const char *raw_data_dir = env->GetStringUTFChars(args->app_data_dir, nullptr);
+        std::string app_name = raw_app_name == nullptr ? "" : raw_app_name;
+        std::string data_dir = raw_data_dir == nullptr ? "" : raw_data_dir;
+        if (raw_app_name != nullptr) {
+            env->ReleaseStringUTFChars(args->nice_name, raw_app_name);
+        }
+        if (raw_data_dir != nullptr) {
+            env->ReleaseStringUTFChars(args->app_data_dir, raw_data_dir);
+        }
+        if (!app_name.empty() && !data_dir.empty()) {
+            prepare_injection(app_name, data_dir, args->uid, args->gid);
+        }
+    }
 
-        std::string app_name = std::string(raw_app_name);
-        this->env->ReleaseStringUTFChars(args->nice_name, raw_app_name);
-
-        if (!check_and_inject(app_name)) {
+    void postAppSpecialize(const AppSpecializeArgs *args) override {
+        (void)args;
+        if (!start_injection()) {
             this->api->setOption(zygisk::Option::DLCLOSE_MODULE_LIBRARY);
         }
     }

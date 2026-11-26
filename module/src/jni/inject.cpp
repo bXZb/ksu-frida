@@ -3,12 +3,16 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <chrono>
 #include <cinttypes>
 #include <cstddef>
+#include <cstring>
 #include <fstream>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -93,29 +97,75 @@ static bool copy_file(const char *src, const char *dst) {
     return true;
 }
 
-static std::string stage_gadget(const std::string &app_name, const std::string &src_lib_path) {
-    std::string stage_dir = "/data/data/" + app_name + "/.cache";
-    mkdir(stage_dir.c_str(), 0700);
+static std::optional<target_config> pending_cfg;
 
-    size_t slash = src_lib_path.rfind('/');
-    std::string lib_name = (slash == std::string::npos) ? src_lib_path : src_lib_path.substr(slash + 1);
-    std::string cfg_name = lib_name;
-    size_t dot = cfg_name.rfind(".so");
-    if (dot != std::string::npos) cfg_name.insert(dot, ".config");
+static std::string basename_of(const std::string &path) {
+    auto slash = path.rfind('/');
+    return slash == std::string::npos ? path : path.substr(slash + 1);
+}
 
-    std::string src_dir = (slash == std::string::npos) ? "." : src_lib_path.substr(0, slash);
-    std::string src_cfg  = src_dir + "/" + cfg_name;
-    std::string dst_lib  = stage_dir + "/" + lib_name;
-    std::string dst_cfg  = stage_dir + "/" + cfg_name;
+static std::string config_beside(const std::string &lib_path) {
+    std::string cfg = lib_path;
+    auto dot = cfg.rfind(".so");
+    if (dot != std::string::npos) {
+        cfg.insert(dot, ".config");
+    } else {
+        cfg += ".config.so";
+    }
+    return cfg;
+}
 
-    LOGI("Staging gadget: %s -> %s", src_lib_path.c_str(), dst_lib.c_str());
-
-    if (!copy_file(src_lib_path.c_str(), dst_lib.c_str())) {
+static std::string module_runtime_dir() {
+    Dl_info info{};
+    if (dladdr(reinterpret_cast<void *>(module_runtime_dir), &info) == 0 || info.dli_fname == nullptr) {
         return "";
     }
 
-    copy_file(src_cfg.c_str(), dst_cfg.c_str());
-    return dst_lib;
+    // Loaded from <module>/zygisk/<abi>.so.
+    std::string path(info.dli_fname);
+    for (int i = 0; i < 2; i++) {
+        auto slash = path.rfind('/');
+        if (slash == std::string::npos || slash == 0) {
+            return "";
+        }
+        path.erase(slash);
+    }
+    return path + "/runtime";
+}
+
+static void label_app_file(const char *path) {
+    // The file is created before the app uid is applied. Give it the app data label
+    // so the specialized process can read and execute it.
+    static const char ctx[] = "u:object_r:app_data_file:s0";
+    if (setxattr(path, "security.selinux", ctx, sizeof(ctx), 0) != 0) {
+        LOGW("setxattr %s failed: %s", path, strerror(errno));
+    }
+}
+
+static bool stage_file(const std::string &src, const std::string &dst, uid_t uid, gid_t gid) {
+    if (!copy_file(src.c_str(), dst.c_str())) {
+        return false;
+    }
+    if (chown(dst.c_str(), uid, gid) != 0) {
+        LOGW("chown %s failed: %s", dst.c_str(), strerror(errno));
+    }
+    chmod(dst.c_str(), 0644);
+    label_app_file(dst.c_str());
+    return true;
+}
+
+static std::string stage_library(const std::string &src, const std::string &cache, const std::string &dest_name, uid_t uid, gid_t gid) {
+    std::string dst = cache + "/" + dest_name;
+    LOGI("Staging %s -> %s", src.c_str(), dst.c_str());
+    if (!stage_file(src, dst, uid, gid)) {
+        return src;
+    }
+
+    std::string src_cfg = config_beside(src);
+    if (access(src_cfg.c_str(), R_OK) == 0) {
+        stage_file(src_cfg, config_beside(dst), uid, gid);
+    }
+    return dst;
 }
 
 static void unlink_staged(const std::string &staged_lib_path) {
@@ -136,7 +186,7 @@ static void unlink_staged(const std::string &staged_lib_path) {
 
 static void remap_injector() {
     Dl_info info{};
-    if (dladdr(reinterpret_cast<void *>(check_and_inject), &info) == 0 || info.dli_fname == nullptr) {
+    if (dladdr(reinterpret_cast<void *>(remap_injector), &info) == 0 || info.dli_fname == nullptr) {
         return;
     }
     LOGI("Remapping injector %s", info.dli_fname);
@@ -177,18 +227,11 @@ static void inject_libs(target_config const &cfg, pid_t pid) {
     delay_start_up(cfg.start_up_delay_ms);
 
     std::vector<std::string> loaded;
-    std::vector<std::string> staged_paths;
 
     for (auto const &lib_path : cfg.injected_libraries) {
-        std::string staged = stage_gadget(cfg.app_name, lib_path);
-        std::string inject_path = staged.empty() ? lib_path : staged;
-
-        LOGI("Injecting %s", inject_path.c_str());
-        inject_lib(inject_path, "", false);
-        loaded.push_back(inject_path);
-        if (!staged.empty()) {
-            staged_paths.push_back(staged);
-        }
+        LOGI("Injecting %s", lib_path.c_str());
+        inject_lib(lib_path, "", false);
+        loaded.push_back(lib_path);
     }
 
     // Let constructors (gadget listen thread, JS engine) finish before rewriting
@@ -198,9 +241,9 @@ static void inject_libs(target_config const &cfg, pid_t pid) {
 
     for (auto const &path : loaded) {
         remap_lib(path);
-    }
-    for (auto const &staged : staged_paths) {
-        unlink_staged(staged);
+        if (path.find("/.cache/") != std::string::npos) {
+            unlink_staged(path);
+        }
     }
 
     if (cfg.remap_injector) {
@@ -209,27 +252,64 @@ static void inject_libs(target_config const &cfg, pid_t pid) {
     }
 }
 
-bool check_and_inject(std::string const &app_name) {
-    std::string module_dir = std::string("/data/local/tmp/libsec");
+void prepare_injection(std::string const &app_name, std::string const &app_data_dir, int uid, int gid) {
+    pending_cfg.reset();
 
-    std::optional<target_config> cfg = load_config(module_dir, app_name);
+    std::string runtime = module_runtime_dir();
+    if (runtime.empty()) {
+        LOGE("Cannot resolve module runtime directory");
+        return;
+    }
+
+    auto cfg = load_config(runtime, app_name);
     if (!cfg.has_value()) {
+        return;
+    }
+    if (!cfg->enabled) {
+        LOGI("Injection disabled for %s", app_name.c_str());
+        return;
+    }
+
+    std::string cache = app_data_dir + "/.cache";
+    if (mkdir(cache.c_str(), 0700) != 0 && errno != EEXIST) {
+        LOGW("mkdir %s failed: %s", cache.c_str(), strerror(errno));
+    }
+    chown(cache.c_str(), static_cast<uid_t>(uid), static_cast<gid_t>(gid));
+    chmod(cache.c_str(), 0700);
+    label_app_file(cache.c_str());
+
+    auto owner = static_cast<uid_t>(uid);
+    auto group = static_cast<gid_t>(gid);
+    for (auto &lib : cfg->injected_libraries) {
+        lib = stage_library(lib, cache, basename_of(lib), owner, group);
+    }
+    for (auto &lib : cfg->child_gating.injected_libraries) {
+        std::string name = basename_of(lib);
+        auto dot = name.rfind(".so");
+        if (dot != std::string::npos) {
+            name.insert(dot, ".child");
+        } else {
+            name += ".child";
+        }
+        lib = stage_library(lib, cache, name, owner, group);
+    }
+
+    pending_cfg = std::move(*cfg);
+}
+
+bool start_injection() {
+    if (!pending_cfg.has_value()) {
         return false;
     }
+
+    auto cfg = std::move(*pending_cfg);
+    pending_cfg.reset();
 
     pid_t pid = getpid();
-
-    LOGI("App detected: %s", app_name.c_str());
+    LOGI("App detected: %s", cfg.app_name.c_str());
     LOGI("PID: %d", pid);
 
-    auto target_config = cfg.value();
-    if (!target_config.enabled) {
-        LOGI("Injection disabled for %s", app_name.c_str());
-        return false;
-    }
-
-    std::thread inject_thread(inject_libs, target_config, pid);
+    std::thread inject_thread(inject_libs, cfg, pid);
     inject_thread.detach();
-
     return true;
 }

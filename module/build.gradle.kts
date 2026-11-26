@@ -1,5 +1,4 @@
 import java.nio.file.Files
-import java.security.MessageDigest
 import org.apache.tools.ant.filters.FixCrLfFilter
 import org.apache.tools.ant.filters.ReplaceTokens
 
@@ -86,7 +85,7 @@ androidComponents {
 
             into(magiskDir)
             from(templateDir) {
-                exclude("module.prop", "customize.sh", "verify.sh")
+                exclude("module.prop", "customize.sh")
             }
             from(templateDir) {
                 include("module.prop")
@@ -101,7 +100,7 @@ androidComponents {
                 filter<FixCrLfFilter>("eol" to FixCrLfFilter.CrLf.newInstance("lf"))
             }
             from(templateDir) {
-                include("customize.sh", "verify.sh")
+                include("customize.sh")
                 filter<ReplaceTokens>(
                     "tokens" to mapOf(
                         "MODULE_ID" to magiskModuleId,
@@ -125,15 +124,6 @@ androidComponents {
                         Files.move(so.toPath(), libRoot.resolve("${abiDir.name}.so").toPath())
                     }
                     abiDir.deleteRecursively()
-                }
-
-                // Emit a .sha256sum next to every packaged file (consumed by verify.sh)
-                val root = magiskDir.asFile
-                root.walkTopDown().filter { it.isFile }.forEach { f ->
-                    val hex = MessageDigest.getInstance("SHA-256")
-                        .digest(f.readBytes())
-                        .joinToString("") { "%02x".format(it) }
-                    root.resolve(f.relativeTo(root).path + ".sha256sum").writeText(hex)
                 }
             }
         }

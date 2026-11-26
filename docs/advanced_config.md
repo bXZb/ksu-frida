@@ -5,13 +5,12 @@ Configuration is JSON-only (`config.json`). The old line-based `target_packages`
 
 ## Config File
 
-This module is configured via a json config located at `/data/local/tmp/libsec/config.json`.
+This module is configured via a json config located at `/data/adb/modules/ksufrida/runtime/config.json`.
 A first install writes `{ "targets": [] }` if that file does not already exist.
-A copy is also kept at `/data/adb/modules/ksufrida/runtime/` and restored after boot if tmp was wiped.
 
 Prefer adding apps from the KernelSU WebUI. To start from a blank file manually:
 ```shell
-adb shell su -c 'printf "%s\n" "{ \"targets\": [] }" > /data/local/tmp/libsec/config.json'
+adb shell su -c 'printf "%s\n" "{ \"targets\": [] }" > /data/adb/modules/ksufrida/runtime/config.json'
 ```
 
 Example config
@@ -25,7 +24,7 @@ Example config
             "start_up_delay_ms": 0,
             "injected_libraries": [
                 {
-                    "path": "/data/local/tmp/libsec/libsecmon.so"
+                    "path": "/data/adb/modules/ksufrida/runtime/libsecmon.so"
                 }
             ],
             "child_gating": {
@@ -33,7 +32,7 @@ Example config
                 "mode": "freeze",
                 "injected_libraries": [
                     {
-                        "path": "/data/local/tmp/libsec/libsecmon-child.so"
+                        "path": "/data/adb/modules/ksufrida/runtime/libsecmon-child.so"
                     }
                 ]
             }
@@ -62,9 +61,6 @@ path no longer appears in `/proc/self/maps`. This is userspace-only (no kernel
 driver is shipped). Optional; defaults to `false` if omitted. Gadget libraries
 are remapped regardless of this flag.
 
-The previous JSON key `kernel_assisted_evasion` is still accepted as an alias
-when `remap_injector` is absent. WebUI saves write `remap_injector`.
-
 ### start_up_delay_ms
 Injection of libraries is delayed by this amount in milliseconds.
 
@@ -76,17 +72,17 @@ These are the libraries that will be injected into the process. The libraries
 specified here will be loaded in the order of the array.
 
 The gadget is **not** bundled in the module ZIP and is **not** unpacked on install.
-Place a Frida gadget shared library (not `frida-server`) at `/data/local/tmp/libsec/libsecmon.so`
+Place a Frida gadget shared library (not `frida-server`) at `/data/adb/modules/ksufrida/runtime/libsecmon.so`
 via WebUI (**Gadget Binary** → scan / path → Install) or `cp`. Match the ABI of the target process
 (`android-arm` vs `android-arm64`). For 32-bit-only apps on a 64-bit device, install a 32-bit gadget
 as a separate file (for example `libsecmon32.so`) and point `injected_libraries` at that path.
 
-You can adjust the gadget config at `/data/local/tmp/libsec/libsecmon.config.so` according to the official [Gadget Doc](https://frida.re/docs/gadget/).
+You can adjust the gadget config at `/data/adb/modules/ksufrida/runtime/libsecmon.config.so` according to the official [Gadget Doc](https://frida.re/docs/gadget/).
 
 Using this you can also inject arbitrary libraries alongside the gadget, or omit the gadget by leaving
 `injected_libraries` empty. Make sure the libraries have permissions the app can read.
 
-The module sets `0644` on `/data/local/tmp/libsec` on install but will not overwrite an existing
+The module sets `0644` on `runtime/` on install but will not overwrite an existing
 `libsecmon.so` or `config.json`. If you suspect a permission issue, `chmod 644` the files in that directory.
 
 
@@ -129,13 +125,13 @@ Reloading the same bundled gadget will fail to start. For this to work you have 
 You can't load the same file into the process again, a symbolic link won't work either it must be a copy.
 
 ```shell
-adb shell su -c 'cp /data/local/tmp/libsec/libsecmon.so /data/local/tmp/libsec/libsecmon-child.so'
+adb shell su -c 'cp /data/adb/modules/ksufrida/runtime/libsecmon.so /data/adb/modules/ksufrida/runtime/libsecmon-child.so'
 ```
 
 The default configuration of a gadget will fail to start due to port conflict with the gadget in the parent process.
 So for the child process you would have to configure the gadget to use a different port.
 
-Create a gadget configuration at `/data/local/tmp/libsec/libsecmon-child.config.so`.
+Create a gadget configuration at `/data/adb/modules/ksufrida/runtime/libsecmon-child.config.so`.
 See [Gadget Doc](https://frida.re/docs/gadget/) for reference.
 ```json
 {

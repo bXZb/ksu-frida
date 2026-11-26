@@ -106,7 +106,6 @@ static std::optional<target_config> deserialize_target_config(const rapidjson::V
         result.enabled = enabled.GetBool();
     }
 
-    // remap_injector wins if both keys are present; kernel_assisted_evasion is the old name.
     if (doc.HasMember("remap_injector")) {
         auto &remap_injector = doc["remap_injector"];
         if (!remap_injector.IsBool()) {
@@ -114,13 +113,6 @@ static std::optional<target_config> deserialize_target_config(const rapidjson::V
             return std::nullopt;
         }
         result.remap_injector = remap_injector.GetBool();
-    } else if (doc.HasMember("kernel_assisted_evasion")) {
-        auto &kernel_assisted_evasion = doc["kernel_assisted_evasion"];
-        if (!kernel_assisted_evasion.IsBool()) {
-            LOGE("invalid config: expected kernel_assisted_evasion members to be a bool");
-            return std::nullopt;
-        }
-        result.remap_injector = kernel_assisted_evasion.GetBool();
     }
 
     if (doc.HasMember("start_up_delay_ms")) {
@@ -197,12 +189,8 @@ static std::optional<target_config> load_advanced_config(std::string const &conf
 }
 
 std::optional<target_config> load_config(std::string const &module_dir, std::string const &app_name) {
-    auto cfg = load_advanced_config(module_dir + "/config.json", app_name);
-    if (cfg.has_value()) {
-        return cfg;
+    if (module_dir.empty()) {
+        return std::nullopt;
     }
-
-    // Module-dir mirror used when /data/local/tmp was wiped (boot-completed.sh restores it
-    // asynchronously; this covers the first launch after a wipe).
-    return load_advanced_config("/data/adb/modules/ksufrida/runtime/config.json", app_name);
+    return load_advanced_config(module_dir + "/config.json", app_name);
 }

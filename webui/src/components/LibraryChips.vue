@@ -71,7 +71,7 @@ function removeAt(index: number): void {
       <Input
         v-model="draft"
         class="font-mono text-xs"
-        placeholder="/data/local/tmp/libsec/libsecmon.so"
+        placeholder="runtime/libsecmon.so"
         spellcheck="false"
         @keydown.enter.prevent="addFromDraft"
         @paste="onPaste"

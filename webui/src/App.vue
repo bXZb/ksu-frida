@@ -41,6 +41,7 @@ const {
   boot,
   installGadget,
   removeGadget,
+  runtimeDir,
   scanGadgetCandidates,
   setAppFilter,
   openPicker,
@@ -49,7 +50,7 @@ const {
   toggleExpand,
 } = useFrida();
 
-useSystemTheme();
+const { isDark } = useSystemTheme();
 
 const tabThumb = reactive({ x: 0, width: 0 });
 const tabThumbReady = ref(false);
@@ -197,6 +198,7 @@ onBeforeUnmount(() => {
           :scanning="scanning"
           :installing="installing"
           :clear-libs="clearLibsOnGadgetChange"
+          :runtime-dir="runtimeDir"
           @update:json="gadgetJson = $event"
           @update:path="gadgetPath = $event"
           @update:clear-libs="clearLibsOnGadgetChange = $event"
@@ -238,5 +240,5 @@ onBeforeUnmount(() => {
     @pick="addTarget"
   />
 
-  <Toaster theme="system" position="bottom-center" :duration="2500" />
+  <Toaster :theme="isDark ? 'dark' : 'light'" position="bottom-center" :duration="2500" />
 </template>

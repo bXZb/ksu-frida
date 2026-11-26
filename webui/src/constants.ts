@@ -1,9 +1,6 @@
-export const CONFIG_PATH = "/data/local/tmp/libsec/config.json";
-export const GADGET_CONFIG_PATH = "/data/local/tmp/libsec/libsecmon.config.so";
-export const GADGET_BIN_PATH = "/data/local/tmp/libsec/libsecmon.so";
-export const GADGET_DIR = "/data/local/tmp/libsec";
-export const MODULE_RUNTIME_DIR = "/data/adb/modules/ksufrida/runtime";
-export const DEMO_PACKAGE = "com.example.package";
+export const CONFIG_NAME = "config.json";
+export const GADGET_NAME = "libsecmon.so";
+export const GADGET_CONFIG_NAME = "libsecmon.config.so";
 
 export const DEFAULT_GADGET_CONFIG = {
   interaction: {
@@ -24,15 +21,14 @@ export const GADGET_PRESETS = {
       on_load: "resume",
     },
   },
-  script: {
-    interaction: {
-      type: "script",
-      path: "/data/local/tmp/libsec/on.js",
-      on_change: "reload",
-    },
-  },
 } as const;
 
-export function defaultLibs(): { path: string }[] {
-  return [{ path: GADGET_BIN_PATH }];
+export function scriptPreset(runtimeDir: string) {
+  return {
+    interaction: {
+      type: "script" as const,
+      path: `${runtimeDir}/on.js`,
+      on_change: "reload" as const,
+    },
+  };
 }

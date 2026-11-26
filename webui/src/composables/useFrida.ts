@@ -1,15 +1,11 @@
 import { computed, nextTick, reactive, ref, watch } from "vue";
 import {
-  CONFIG_PATH,
+  CONFIG_NAME,
   DEFAULT_GADGET_CONFIG,
-  DEMO_PACKAGE,
-  GADGET_BIN_PATH,
-  GADGET_CONFIG_PATH,
-  GADGET_DIR,
-  MODULE_RUNTIME_DIR,
-  defaultLibs,
+  GADGET_CONFIG_NAME,
+  GADGET_NAME,
 } from "../constants";
-import { exec, getPackagesInfo, listPackages, shellQuote, toast } from "../ksu";
+import { exec, listInstalledPackages, packageInfos, readModuleDir, shellQuote, toast } from "../ksu";
 import type {
   AppConfig,
   AppFilter,
@@ -36,16 +32,16 @@ function emptyChild(): ChildGating {
   return { enabled: false, mode: "freeze", injected_libraries: [] };
 }
 
-function normalizeTarget(
-  raw: Partial<Target> & { kernel_assisted_evasion?: boolean },
-): Target | null {
+function normalizeTarget(raw: Partial<Target>, gadgetPath: string): Target | null {
   if (!raw.app_name) return null;
   return {
     app_name: raw.app_name,
     enabled: raw.enabled !== false,
-    remap_injector: Boolean(raw.remap_injector ?? raw.kernel_assisted_evasion),
+    remap_injector: Boolean(raw.remap_injector),
     start_up_delay_ms: Number(raw.start_up_delay_ms) || 0,
-    injected_libraries: Array.isArray(raw.injected_libraries) ? raw.injected_libraries : defaultLibs(),
+    injected_libraries: Array.isArray(raw.injected_libraries)
+      ? raw.injected_libraries
+      : [{ path: gadgetPath }],
     child_gating: {
       enabled: Boolean(raw.child_gating?.enabled),
       mode: raw.child_gating?.mode === "kill" || raw.child_gating?.mode === "inject"
@@ -55,12 +51,6 @@ function normalizeTarget(
         ? raw.child_gating.injected_libraries
         : [],
     },
-  };
-}
-
-function stripDemo(cfg: AppConfig): AppConfig {
-  return {
-    targets: (cfg.targets || []).filter((t) => t.app_name && t.app_name !== DEMO_PACKAGE),
   };
 }
 
@@ -93,6 +83,7 @@ export function useFrida() {
       return e instanceof Error ? e.message : String(e);
     }
   });
+  const runtimeDir = ref("");
   const gadgetPath = ref("");
   const gadgetScan = ref<string[]>([]);
   const scanning = ref(false);
@@ -139,35 +130,54 @@ export function useFrida() {
     return labels[pkg] || pkg;
   }
 
-  async function dualWriteText(tmpPath: string, mirrorName: string, contents: string) {
-    return exec(
-      `mkdir -p ${GADGET_DIR} ${MODULE_RUNTIME_DIR} && ` +
-        `echo ${shellQuote(contents)} > ${tmpPath} && chmod 644 ${tmpPath} && ` +
-        `cp -f ${tmpPath} ${MODULE_RUNTIME_DIR}/${mirrorName} && ` +
-        `chmod 644 ${MODULE_RUNTIME_DIR}/${mirrorName}`,
-    );
+  function configPath(): string {
+    return `${runtimeDir.value}/${CONFIG_NAME}`;
   }
 
-  async function writeConfig(): Promise<boolean> {
-    const r = await dualWriteText(CONFIG_PATH, "config.json", prettyJson(config));
+  function gadgetBinPath(): string {
+    return `${runtimeDir.value}/${GADGET_NAME}`;
+  }
+
+  function gadgetConfigPath(): string {
+    return `${runtimeDir.value}/${GADGET_CONFIG_NAME}`;
+  }
+
+  function ensureRuntime(): boolean {
+    if (runtimeDir.value) return true;
+    const dir = readModuleDir();
+    if (!dir) {
+      toast.error("KernelSU module directory is unavailable");
+      return false;
+    }
+    runtimeDir.value = `${dir}/runtime`;
+    return true;
+  }
+
+  async function writeText(path: string, contents: string): Promise<boolean> {
+    if (!ensureRuntime()) return false;
+    const r = await exec(
+      `mkdir -p ${shellQuote(runtimeDir.value)} && echo ${shellQuote(contents)} > ${shellQuote(path)} && chmod 644 ${shellQuote(path)}`,
+    );
     return r.errno === 0;
   }
 
+  async function writeConfig(): Promise<boolean> {
+    return writeText(configPath(), prettyJson(config));
+  }
+
   async function loadConfig(): Promise<void> {
-    let r = await exec(`cat ${CONFIG_PATH}`);
-    if (r.errno !== 0 || !r.stdout.trim()) {
-      r = await exec(`cat ${MODULE_RUNTIME_DIR}/config.json`);
+    if (!ensureRuntime()) {
+      config.targets = [];
+      resetDirty();
+      return;
     }
-    let stripped = false;
+    const r = await exec(`cat ${shellQuote(configPath())}`);
     if (r.errno === 0 && r.stdout.trim()) {
       try {
         const parsed = JSON.parse(r.stdout) as AppConfig;
-        const before = Array.isArray(parsed.targets) ? parsed.targets.length : 0;
-        const next = stripDemo({
-          targets: (parsed.targets || []).map(normalizeTarget).filter((t): t is Target => t !== null),
-        });
-        stripped = before !== next.targets.length;
-        config.targets = next.targets;
+        config.targets = (parsed.targets || [])
+          .map((target) => normalizeTarget(target, gadgetBinPath()))
+          .filter((target): target is Target => target !== null);
       } catch (e) {
         toast(`Config parse error: ${e instanceof Error ? e.message : String(e)}`);
         config.targets = [];
@@ -175,7 +185,6 @@ export function useFrida() {
     } else {
       config.targets = [];
     }
-    if (stripped) await writeConfig();
     resetDirty();
   }
 
@@ -189,10 +198,12 @@ export function useFrida() {
   }
 
   async function loadGadgetConfig(): Promise<void> {
-    let r = await exec(`cat ${GADGET_CONFIG_PATH}`);
-    if (r.errno !== 0) {
-      r = await exec(`cat ${MODULE_RUNTIME_DIR}/libsecmon.config.so`);
+    if (!ensureRuntime()) {
+      gadgetJsonStatus.value = "missing";
+      gadgetJson.value = prettyJson(DEFAULT_GADGET_CONFIG);
+      return;
     }
+    const r = await exec(`cat ${shellQuote(gadgetConfigPath())}`);
     if (r.errno !== 0) {
       gadgetJsonStatus.value = "missing";
       gadgetJson.value = prettyJson(DEFAULT_GADGET_CONFIG);
@@ -226,22 +237,27 @@ export function useFrida() {
       return false;
     }
     gadgetJson.value = pretty;
-    const r = await dualWriteText(GADGET_CONFIG_PATH, "libsecmon.config.so", pretty);
-    if (r.errno === 0) {
+    if (await writeText(gadgetConfigPath(), pretty)) {
       gadgetJsonStatus.value = "ok";
       toast.success("Gadget config saved");
       return true;
     }
     gadgetJsonStatus.value = "invalid";
-    toast.error(`Failed: ${r.stderr}`);
+    toast.error("Failed to save gadget config");
     return false;
   }
 
   async function refreshGadgetBinary(): Promise<void> {
+    if (!ensureRuntime()) {
+      gadgetInstalled.value = false;
+      gadgetDetail.value = "Module directory unavailable";
+      return;
+    }
+    const bin = shellQuote(gadgetBinPath());
     const r = await exec(
-      `if [ -f ${GADGET_BIN_PATH} ]; then ` +
-        `STAT=$(stat -c '%s %y' ${GADGET_BIN_PATH} 2>/dev/null || ls -l ${GADGET_BIN_PATH}); ` +
-        `EM=$(od -An -j18 -N2 -tu2 ${GADGET_BIN_PATH} 2>/dev/null | tr -d ' '); ` +
+      `if [ -f ${bin} ]; then ` +
+        `STAT=$(stat -c '%s %y' ${bin} 2>/dev/null || ls -l ${bin}); ` +
+        `EM=$(od -An -j18 -N2 -tu2 ${bin} 2>/dev/null | tr -d ' '); ` +
         `case "$EM" in 183) ABI=arm64;; 40) ABI=arm;; 62) ABI=x86_64;; 3) ABI=x86;; *) ABI=elf-$EM;; esac; ` +
         `echo "$STAT abi=$ABI"; ` +
         `else echo MISSING; fi`,
@@ -249,8 +265,8 @@ export function useFrida() {
     const text = (r.stdout || "").trim();
     gadgetInstalled.value = r.errno === 0 && text.length > 0 && !text.startsWith("MISSING");
     gadgetDetail.value = gadgetInstalled.value
-      ? `${GADGET_BIN_PATH}  (${text})`
-      : `No gadget at ${GADGET_BIN_PATH}`;
+      ? `${gadgetBinPath()}  (${text})`
+      : `No gadget at ${gadgetBinPath()}`;
   }
 
   function clearAllInjectedLibraries(): void {
@@ -276,12 +292,13 @@ export function useFrida() {
       toast("Invalid path");
       return;
     }
+    if (!ensureRuntime()) return;
     installing.value = true;
     const cmd =
       "set -e; " +
       `SRC=${shellQuote(src)}; ` +
-      `DST=${shellQuote(GADGET_BIN_PATH)}; ` +
-      `DIR=${shellQuote(GADGET_DIR)}; ` +
+      `DST=${shellQuote(gadgetBinPath())}; ` +
+      `DIR=${shellQuote(runtimeDir.value)}; ` +
       'mkdir -p "$DIR"; ' +
       'if [ ! -f "$SRC" ]; then echo \'source not found\' >&2; exit 2; fi; ' +
       'case "$SRC" in ' +
@@ -301,8 +318,6 @@ export function useFrida() {
       'chmod 644 "$DST"; ' +
       'HDR=$(od -An -N4 -tx1 "$DST" 2>/dev/null | tr -d \' \\n\'); ' +
       'if [ "$HDR" != "7f454c46" ]; then echo \'not an ELF .so\' >&2; rm -f "$DST"; exit 4; fi; ' +
-      `mkdir -p ${MODULE_RUNTIME_DIR} && cp -f "$DST" ${MODULE_RUNTIME_DIR}/libsecmon.so && ` +
-      `chmod 644 ${MODULE_RUNTIME_DIR}/libsecmon.so; ` +
       "echo OK";
     const r = await exec(cmd);
     installing.value = false;
@@ -316,7 +331,8 @@ export function useFrida() {
   }
 
   async function removeGadget(): Promise<void> {
-    const r = await exec(`rm -f ${GADGET_BIN_PATH} ${MODULE_RUNTIME_DIR}/libsecmon.so`);
+    if (!ensureRuntime()) return;
+    const r = await exec(`rm -f ${shellQuote(gadgetBinPath())}`);
     if (r.errno === 0) {
       toast.success("Gadget removed");
       await maybeClearLibraries();
@@ -344,8 +360,8 @@ export function useFrida() {
 
   function loadPackageLabels(names: string[]): void {
     if (names.length === 0) return;
-    for (const info of getPackagesInfo(names)) {
-      if (info.appLabel && info.appLabel !== info.packageName) {
+    for (const info of packageInfos(names)) {
+      if (info.appLabel && info.appLabel !== info.packageName && !labels[info.packageName]) {
         labels[info.packageName] = info.appLabel;
       }
     }
@@ -362,7 +378,7 @@ export function useFrida() {
       while (requested) {
         const current = requested;
         pendingAppFetch = null;
-        const pkgs = listPackages(current);
+        const pkgs = listInstalledPackages(current);
         loadPackageLabels(pkgs);
         pkgs.sort((a, b) => (labels[a] || a).localeCompare(labels[b] || b, undefined, { sensitivity: "base" }));
         packageCache[current] = pkgs;
@@ -391,6 +407,7 @@ export function useFrida() {
   }
 
   function addTarget(pkg: string): void {
+    if (!ensureRuntime()) return;
     if (addedSet.value.has(pkg)) {
       toast("Already added");
       return;
@@ -400,7 +417,7 @@ export function useFrida() {
       enabled: true,
       remap_injector: false,
       start_up_delay_ms: 0,
-      injected_libraries: defaultLibs(),
+      injected_libraries: [{ path: gadgetBinPath() }],
       child_gating: emptyChild(),
     });
     toast.success(`Added ${labels[pkg] || pkg}`);
@@ -456,6 +473,7 @@ export function useFrida() {
     gadgetJsonStatus,
     gadgetJsonError,
     formatGadgetJson,
+    runtimeDir,
     gadgetPath,
     gadgetScan,
     scanning,

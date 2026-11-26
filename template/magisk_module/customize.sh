@@ -1,9 +1,9 @@
 SKIPUNZIP=1
 
 MODULE_ID=@MODULE_ID@
-
-TMP_MODULE_DIR=/data/local/tmp/libsec
-MIRROR_DIR="$MODPATH/runtime"
+RUNTIME="$MODPATH/runtime"
+LEGACY=/data/local/tmp/libsec
+PREVIOUS="/data/adb/modules/$MODULE_ID/runtime"
 
 if [ "$ARCH" != "arm" ] && [ "$ARCH" != "arm64" ] && [ "$ARCH" != "x86" ] && [ "$ARCH" != "x64" ]; then
   abort "! Unsupported platform: $ARCH"
@@ -11,91 +11,64 @@ else
   ui_print "- Device platform: $ARCH"
 fi
 
-ui_print "- Extracting verify.sh"
-unzip -o "$ZIPFILE" 'verify.sh' -d "$TMPDIR" >&2
-if [ ! -f "$TMPDIR/verify.sh" ]; then
-  ui_print    "*********************************************************"
-  ui_print    "! Unable to extract verify.sh!"
-  ui_print    "! This zip may be corrupted, please try downloading again"
-  abort "*********************************************************"
-fi
-. $TMPDIR/verify.sh
-
 ui_print "- Extracting module files"
-extract "$ZIPFILE" 'module.prop' "$MODPATH"
-extract "$ZIPFILE" 'uninstall.sh' "$MODPATH"
-extract "$ZIPFILE" 'boot-completed.sh' "$MODPATH"
+unzip -o "$ZIPFILE" -x 'META-INF/*' -d "$MODPATH" >&2
 
-mkdir -p "$MODPATH/webroot/assets"
-extract "$ZIPFILE" 'webroot/index.html' "$MODPATH/webroot" true
-extract "$ZIPFILE" 'webroot/assets/app.js' "$MODPATH/webroot/assets" true
-extract "$ZIPFILE" 'webroot/assets/app.css' "$MODPATH/webroot/assets" true
-
-LIB32_NAME="armeabi-v7a.so"
-LIB64_NAME="arm64-v8a.so"
-LIB32_DEST="$MODPATH/zygisk"
-LIB64_DEST="$MODPATH/zygisk"
-
-[ "$ARCH" = "x86" ] || [ "$ARCH" = "x64" ] && LIB32_NAME="x86.so"
-[ "$ARCH" = "x86" ] || [ "$ARCH" = "x64" ] && LIB64_NAME="x86_64.so"
-
-mkdir -p "$LIB32_DEST"
-mkdir -p "$LIB64_DEST"
-
-ui_print "- Extracting 32-bit libraries"
-extract "$ZIPFILE" "lib/$LIB32_NAME" "$LIB32_DEST" true
-
-if [ "$IS64BIT" = true ]; then
-  ui_print "- Extracting 64-bit libraries"
-  extract "$ZIPFILE" "lib/$LIB64_NAME" "$LIB64_DEST" true
+mkdir -p "$MODPATH/zygisk"
+if [ -d "$MODPATH/lib" ]; then
+  for so in "$MODPATH/lib"/*.so; do
+    [ -f "$so" ] || continue
+    mv -f "$so" "$MODPATH/zygisk/$(basename "$so")"
+  done
+  rm -rf "$MODPATH/lib"
 fi
 
-ui_print "- Preparing runtime directory (gadget is not bundled)"
-mkdir -p "$TMP_MODULE_DIR"
-mkdir -p "$MIRROR_DIR"
+ui_print "- Preparing runtime directory"
+mkdir -p "$RUNTIME"
 
-if [ ! -f "$TMP_MODULE_DIR/config.json" ]; then
-  ui_print "- Writing empty target list"
-  printf '%s\n' '{ "targets": [] }' > "$TMP_MODULE_DIR/config.json"
-elif grep -q 'com.example.package' "$TMP_MODULE_DIR/config.json"; then
-  NAME_COUNT=$(grep -c '"app_name"' "$TMP_MODULE_DIR/config.json" || true)
-  if [ "$NAME_COUNT" = "1" ]; then
-    ui_print "- Removing leftover demo target"
-    printf '%s\n' '{ "targets": [] }' > "$TMP_MODULE_DIR/config.json"
+copy_if_missing() {
+  name="$1"
+  src="$2"
+  if [ ! -f "$RUNTIME/$name" ] && [ -f "$src/$name" ]; then
+    cp -f "$src/$name" "$RUNTIME/$name"
   fi
+}
+
+if [ -d "$PREVIOUS" ] && [ "$PREVIOUS" != "$RUNTIME" ]; then
+  ui_print "- Keeping the installed runtime"
+  copy_if_missing config.json "$PREVIOUS"
+  copy_if_missing libsecmon.so "$PREVIOUS"
+  copy_if_missing libsecmon.config.so "$PREVIOUS"
+fi
+
+if [ -d "$LEGACY" ]; then
+  ui_print "- Moving /data/local/tmp/libsec into the module"
+  copy_if_missing config.json "$LEGACY"
+  copy_if_missing libsecmon.so "$LEGACY"
+  copy_if_missing libsecmon.config.so "$LEGACY"
+  rm -rf "$LEGACY"
+fi
+
+if [ ! -f "$RUNTIME/config.json" ]; then
+  ui_print "- Writing empty target list"
+  printf '%s\n' '{ "targets": [] }' > "$RUNTIME/config.json"
+elif grep -q '/data/local/tmp/libsec' "$RUNTIME/config.json"; then
+  ui_print "- Rewriting library paths into the module runtime"
+  sed -i "s#/data/local/tmp/libsec#/data/adb/modules/$MODULE_ID/runtime#g" "$RUNTIME/config.json"
 fi
 
 DEFAULT_GADGET_CFG='{"interaction":{"type":"listen","address":"127.0.0.1","port":27042,"on_load":"resume"}}'
-OLD_DEFAULT_GADGET_CFG='{"interaction":{"type":"listen","address":"0.0.0.0","port":27042}}'
-OLD_RESUME_ALL_IFACES='{"interaction":{"type":"listen","address":"0.0.0.0","port":27042,"on_load":"resume"}}'
-
-if [ ! -f "$TMP_MODULE_DIR/libsecmon.config.so" ]; then
-  ui_print "- Writing default gadget config (listen localhost + on_load resume)"
-  printf '%s\n' "$DEFAULT_GADGET_CFG" > "$TMP_MODULE_DIR/libsecmon.config.so"
-else
-  CURRENT_GADGET_CFG=$(tr -d '[:space:]' < "$TMP_MODULE_DIR/libsecmon.config.so")
-  if [ "$CURRENT_GADGET_CFG" = "$OLD_DEFAULT_GADGET_CFG" ]; then
-    ui_print "- Updating stock gadget config to on_load resume"
-    printf '%s\n' "$DEFAULT_GADGET_CFG" > "$TMP_MODULE_DIR/libsecmon.config.so"
-  elif [ "$CURRENT_GADGET_CFG" = "$OLD_RESUME_ALL_IFACES" ]; then
-    ui_print "- Binding stock listen config to 127.0.0.1"
-    printf '%s\n' "$DEFAULT_GADGET_CFG" > "$TMP_MODULE_DIR/libsecmon.config.so"
-  fi
+if [ ! -f "$RUNTIME/libsecmon.config.so" ]; then
+  ui_print "- Writing default gadget config"
+  printf '%s\n' "$DEFAULT_GADGET_CFG" > "$RUNTIME/libsecmon.config.so"
 fi
 
-if [ ! -f "$TMP_MODULE_DIR/libsecmon.so" ]; then
+if [ ! -f "$RUNTIME/libsecmon.so" ]; then
   ui_print "! No gadget installed. Use WebUI or copy a .so to:"
-  ui_print "  $TMP_MODULE_DIR/libsecmon.so"
+  ui_print "  $RUNTIME/libsecmon.so"
 fi
 
-# Keep a module-dir mirror so boot-completed.sh can restore tmp after wipes.
-cp -f "$TMP_MODULE_DIR/config.json" "$MIRROR_DIR/config.json" 2>/dev/null || true
-cp -f "$TMP_MODULE_DIR/libsecmon.config.so" "$MIRROR_DIR/libsecmon.config.so" 2>/dev/null || true
-if [ -f "$TMP_MODULE_DIR/libsecmon.so" ]; then
-  cp -f "$TMP_MODULE_DIR/libsecmon.so" "$MIRROR_DIR/libsecmon.so"
-fi
-
-set_perm_recursive "$TMP_MODULE_DIR" 0 0 0755 0644
-set_perm_recursive "$MIRROR_DIR" 0 0 0755 0644
-set_perm_recursive "$MODPATH" 0 0 0755 0644
-set_perm "$MODPATH/boot-completed.sh" 0 0 0755
+set_perm_recursive "$MODPATH/zygisk" 0 0 0755 0644
+set_perm_recursive "$RUNTIME" 0 0 0755 0644
+set_perm "$MODPATH/uninstall.sh" 0 0 0755
+set_perm "$MODPATH/module.prop" 0 0 0644

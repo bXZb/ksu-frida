@@ -36,8 +36,8 @@ adb push frida-gadget-*-android-arm64.so /sdcard/Download/
 **Manual:**
 
 ```shell
-adb shell su -c 'cp /sdcard/Download/frida-gadget-android-arm64.so /data/local/tmp/libsec/libsecmon.so'
-adb shell su -c 'chmod 644 /data/local/tmp/libsec/libsecmon.so'
+adb shell su -c 'cp /sdcard/Download/frida-gadget-android-arm64.so /data/adb/modules/ksufrida/runtime/libsecmon.so'
+adb shell su -c 'chmod 644 /data/adb/modules/ksufrida/runtime/libsecmon.so'
 ```
 
 `.so.xz` files are accepted in WebUI if `busybox`/`unxz` is present. Reinstalling the module does **not** unpack or overwrite `libsecmon.so`.
@@ -56,7 +56,7 @@ Open KernelSU Manager → Modules → KsuFrida → WebUI.
 ### Option B: Manual config
 
 ```shell
-adb shell su -c 'printf "%s\n" "{ \"targets\": [] }" > /data/local/tmp/libsec/config.json'
+adb shell su -c 'printf "%s\n" "{ \"targets\": [] }" > /data/adb/modules/ksufrida/runtime/config.json'
 ```
 
 Then add a real package in WebUI, or edit `config.json` (see [advanced config](docs/advanced_config.md)).
@@ -74,7 +74,7 @@ Stealth / patched gadgets often rename `Gadget`. Use `frida-ps -H 127.0.0.1:2704
 
 ## Configuration
 
-Config files are stored at `/data/local/tmp/libsec/` (mirrored under `/data/adb/modules/ksufrida/runtime/`):
+Config files are stored in the module directory at `/data/adb/modules/ksufrida/runtime/`:
 
 | File | Purpose |
 |------|---------|
@@ -92,7 +92,7 @@ Example `config.json`:
             "remap_injector": false,
             "start_up_delay_ms": 0,
             "injected_libraries": [
-                { "path": "/data/local/tmp/libsec/libsecmon.so" }
+                { "path": "/data/adb/modules/ksufrida/runtime/libsecmon.so" }
             ],
             "child_gating": {
                 "enabled": false,
@@ -106,7 +106,7 @@ Example `config.json`:
 
 Leave `injected_libraries` empty to inject nothing for that target.
 
-`remap_injector` remaps the Zygisk injector mapping after the gadget starts. It does not talk to a kernel driver. Existing configs that still use `kernel_assisted_evasion` are accepted until the next WebUI save. Line-based `target_packages` files are no longer read; use `config.json`.
+`remap_injector` remaps the Zygisk injector mapping after the gadget starts. It does not talk to a kernel driver. The injector reads `runtime/config.json` from its own module directory and copies libraries into the app data directory before the process drops privileges.
 
 ## Building
 

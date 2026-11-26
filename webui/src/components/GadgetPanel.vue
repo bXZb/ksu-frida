@@ -18,7 +18,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { GADGET_PRESETS } from "../constants";
+import { GADGET_PRESETS, scriptPreset } from "../constants";
 
 const props = defineProps<{
   installed: boolean;
@@ -31,6 +31,7 @@ const props = defineProps<{
   scanning: boolean;
   installing: boolean;
   clearLibs: boolean;
+  runtimeDir: string;
 }>();
 
 const emit = defineEmits<{
@@ -200,7 +201,7 @@ const jsonValid = computed(() => props.jsonError === null);
           <Button
             variant="outline"
             size="xs"
-            @click="emit('update:json', JSON.stringify(GADGET_PRESETS.script, null, 4))"
+            @click="emit('update:json', JSON.stringify(scriptPreset(runtimeDir), null, 4))"
           >
             Script mode
           </Button>
